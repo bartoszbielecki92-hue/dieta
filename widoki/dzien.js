@@ -7,21 +7,52 @@ import {
 import { ustawTytul, komunikat } from '../ui.js';
 import { pamiec } from '../narzedzia.js';
 
-const L = { data: null };
+const L = { data: null, kierunek: 0 };
 
 export function widokDnia(data) {
   L.data = data || L.data || dzisISO();
   ustawTytul(L.data === dzisISO() ? 'Dzisiaj' : nazwaDnia(L.data).split(',')[0]);
   const widok = S.widokDnia;
   const pokazane = widok === 'oboje' ? osoby().map((o) => o.id) : [widok];
+  const wjazd = L.kierunek > 0 ? ' wjazd-z-prawej' : L.kierunek < 0 ? ' wjazd-z-lewej' : '';
+  L.kierunek = 0;
   $('#widok').innerHTML = `
     ${kimJestes()}
     ${pasekDni(L.data, `#/dzisiaj/`)}
+    <div class="${wjazd.trim()}">
     <h2 class="data-dnia">${esc(nazwaDnia(L.data))}</h2>
     ${przelacznikOsob()}
-    ${pokazane.map((o) => kartaOsoby(L.data, o)).join('')}`;
+    ${pokazane.map((o) => kartaOsoby(L.data, o)).join('')}
+    </div>`;
   $('#widok').onclick = (e) => obsluzAkcje(e, () => widokDnia(L.data));
 }
+
+// ---------------------------------------------------------------- zmiana dnia palcem (swipe) i strzałkami
+const naDzisiaj = () => /^(#\/?)?(dzisiaj(\/|$)|$)/.test(location.hash);
+function przesunDzien(n) {
+  L.kierunek = n;
+  location.replace(`${location.href.split('#')[0]}#/dzisiaj/${dodajDni(L.data || dzisISO(), n)}`);
+}
+document.addEventListener('keydown', (e) => {
+  if (!naDzisiaj() || e.altKey || e.ctrlKey || e.metaKey) return;
+  if (e.target.closest?.('input, textarea, select, [contenteditable]')) return;
+  if (e.key === 'ArrowLeft') { e.preventDefault(); przesunDzien(-1); }
+  if (e.key === 'ArrowRight') { e.preventDefault(); przesunDzien(1); }
+});
+let dotyk = null;
+document.addEventListener('touchstart', (e) => {
+  if (!naDzisiaj() || e.touches.length !== 1 || e.target.closest('.tydzien, input, textarea, select')) { dotyk = null; return; }
+  dotyk = { x: e.touches[0].clientX, y: e.touches[0].clientY, t: Date.now() };
+}, { passive: true });
+document.addEventListener('touchend', (e) => {
+  if (!dotyk || !naDzisiaj()) return;
+  const dx = e.changedTouches[0].clientX - dotyk.x;
+  const dy = e.changedTouches[0].clientY - dotyk.y;
+  const czas = Date.now() - dotyk.t;
+  dotyk = null;
+  if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.5 || czas > 800) return;
+  przesunDzien(dx < 0 ? 1 : -1);          // palec w lewo = następny dzień
+}, { passive: true });
 
 // ---------------------------------------------------------------- elementy wspólne z ekranem Plan
 export function kimJestes() {

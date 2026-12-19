@@ -1,6 +1,6 @@
 // Zakładka Przepisy: lista z wyszukiwarką i filtrami oraz ekran pojedynczego przepisu.
 import { $, $$, esc, pogrubienia, norm, liczba, gramy, odmiana } from '../narzedzia.js';
-import { S, osoby, imie, przepis as pobierzPrzepis, wariantWpisu, zapiszWpis, nazwaSlotu } from '../stan.js';
+import { S, osoby, imie, przepis as pobierzPrzepis, wariantWpisu, zapiszWpis, nazwaSlotu, wpisyDnia } from '../stan.js';
 import { ustawTytul } from '../ui.js';
 
 export const RODZAJE = ['śniadanie', 'obiad', 'kolacja', 'przekąska'];
@@ -182,18 +182,36 @@ export function widokPrzepisu(id, wpisId) {
   }
   ustawTytul(p.nazwa);
 
-  // warianty do pokazania: z wpisu planu (może być przeliczony) albo z RESPO
+  // Otwarte z planu: wpis tej osoby + to samo danie partnera w tym samym dniu (jeśli je ma).
+  const wpisyOsob = {};
+  if (wpis) {
+    for (const o of osoby()) {
+      wpisyOsob[o.id] = o.id === wpis.osoba ? wpis
+        : wpisyDnia(wpis.data, o.id).find((w) => w.typ === 'przepis' && String(w.przepisId) === String(wpis.przepisId)) || null;
+    }
+  }
+  // warianty do pokazania: z wpisów planu (mogą być przeliczone) albo z RESPO
   const warianty = { ...p.warianty };
-  if (wpis && wariantWpisu(wpis)) warianty[wpis.osoba] = wariantWpisu(wpis);
+  for (const [o, w] of Object.entries(wpisyOsob)) if (w && wariantWpisu(w)) warianty[o] = wariantWpisu(w);
   const ktore = osoby().map((o) => o.id).filter((o) => warianty[o]);
 
-  let tryb = wpis ? wpis.osoba : L.tryb[p.id];
+  const kluczTrybu = wpis ? `w:${wpis.id}` : p.id;
+  let tryb = L.tryb[kluczTrybu] || (wpis ? wpis.osoba : null);
   if (!tryb || (tryb !== 'razem' && !warianty[tryb]) || (tryb === 'razem' && ktore.length < 2)) {
-    tryb = warianty[S.osoba] ? S.osoba : ktore[0];
+    tryb = wpis && warianty[wpis.osoba] ? wpis.osoba : warianty[S.osoba] ? S.osoba : ktore[0];
   }
-  L.porcje[p.id] ??= { razem: {} };
-  const por = wpis ? { [wpis.osoba]: wpis.porcje || 1, razem: {} } : L.porcje[p.id];
-  for (const o of ktore) { por[o] ??= warianty[o].porcje; por.razem[o] ??= 1; }
+  let por;
+  if (wpis) {
+    // z planu: porcje każdej osoby biorą się z jej wpisu; „Razem” używa tych samych liczb
+    por = {};
+    for (const o of ktore) por[o] = wpisyOsob[o]?.porcje || 1;
+    por.razem = por;
+  } else {
+    L.porcje[p.id] ??= { razem: {} };
+    por = L.porcje[p.id];
+    for (const o of ktore) { por[o] ??= warianty[o].porcje; por.razem[o] ??= 1; }
+  }
+  const bezWpisu = wpis ? ktore.filter((o) => !wpisyOsob[o]) : [];
 
   const brakujaca = osoby().find((o) => !warianty[o.id]);
   const edycjaWlasnego = p.zrodlo === 'wlasne' ? `<a class="btn drugi" href="#/nowy-przepis/${encodeURIComponent(p.id)}">Edytuj przepis</a>` : '';
@@ -211,11 +229,12 @@ export function widokPrzepisu(id, wpisId) {
       ${edycjaWlasnego}
 
       <section class="karta">
-        ${wpis ? '' : `<div class="segment" role="group" aria-label="Czyja wersja przepisu">
+        ${`<div class="segment" role="group" aria-label="Czyja wersja przepisu">
           ${osoby().map((o) => `<button type="button" data-tryb="${o.id}" aria-pressed="${tryb === o.id}"${warianty[o.id] ? '' : ' disabled'}>${esc(o.imie)}</button>`).join('')}
           <button type="button" data-tryb="razem" aria-pressed="${tryb === 'razem'}"${ktore.length < 2 ? ' disabled' : ''}>Razem</button>
         </div>`}
-        ${!wpis && brakujaca ? `<p class="uwaga">${esc(brakujaca.imie)}: RESPO nie ma tej wersji przepisu. Przy kopiowaniu dnia do partnera aplikacja przeliczy gramatury.</p>` : ''}
+        ${bezWpisu.length ? `<p class="uwaga" id="bez-wpisu"${bezWpisu.includes(tryb) || tryb === 'razem' ? '' : ' hidden'}>${bezWpisu.map((o) => esc(imie(o))).join(', ')}: nie ma tego dania w planie na ten dzień – pokazuję wersję z RESPO.</p>` : ''}
+        ${brakujaca ? `<p class="uwaga">${esc(brakujaca.imie)}: RESPO nie ma tej wersji przepisu. Przy kopiowaniu dnia do partnera aplikacja przeliczy gramatury.</p>` : ''}
         ${warianty[tryb]?.przeliczony ? `<p class="uwaga">Gramatury przeliczone z wersji: ${esc(imie(warianty[tryb].przeliczony.z))} (× ${liczba(warianty[tryb].przeliczony.czynnik, 2)}).</p>` : ''}
         <div id="makro"></div>
       </section>
@@ -242,8 +261,9 @@ export function widokPrzepisu(id, wpisId) {
   $('.segment')?.addEventListener('click', (e) => {
     const b = e.target.closest('[data-tryb]');
     if (!b || b.disabled) return;
-    tryb = L.tryb[p.id] = b.dataset.tryb;
+    tryb = L.tryb[kluczTrybu] = b.dataset.tryb;
     $$('[data-tryb]').forEach((x) => x.setAttribute('aria-pressed', x === b));
+    if ($('#bez-wpisu')) $('#bez-wpisu').hidden = !(bezWpisu.includes(tryb) || tryb === 'razem');
     rysuj();
   });
   $('#porcje').addEventListener('click', async (e) => {
@@ -252,7 +272,7 @@ export function widokPrzepisu(id, wpisId) {
     const o = b.dataset.dla;
     const cel = tryb === 'razem' ? por.razem : por;
     cel[o] = Math.min(20, Math.max(0.5, cel[o] + Number(b.dataset.krok)));
-    if (wpis) { wpis.porcje = cel[o]; await zapiszWpis(wpis); }
+    if (wpisyOsob[o]) { wpisyOsob[o].porcje = cel[o]; await zapiszWpis(wpisyOsob[o]); }
     rysuj();
   });
 }
@@ -282,7 +302,8 @@ function porcjeHtml(warianty, tryb, ktore, por, zPlanu) {
         : w.porcje > 1 ? `<p class="uwaga">Przepis jest na ${w.porcje} porcje. Kalorie powyżej są na 1 porcję.</p>` : '');
   }
   return ktore.map((o) => steruj(o, por.razem[o], `Porcje: ${esc(imie(o))}`)).join('') +
-    '<p class="uwaga">Składniki zsumowane dla obojga – każda porcja w gramaturze danej osoby.</p>';
+    '<p class="uwaga">Gotujesz dla obojga: najpierw suma, pod spodem ile nałożyć każdemu.</p>' +
+    (zPlanu ? '<p class="uwaga">Zmiana porcji zapisuje się w planie danej osoby.</p>' : '');
 }
 
 export function miaraTekst(s, mnoznik = 1) {
@@ -330,8 +351,8 @@ function skladnikiHtml(warianty, tryb, ktore, por) {
   return [...wiersze.values()].map(({ s, czesci }) => {
     if (s.grupa) return `<li class="grupa">${esc(s.grupa)}</li>`;
     const sum = Object.values(czesci).reduce((a, b) => a + b, 0);
-    const rozpis = ktore.map((o) => `${esc(imie(o))}: ${czesci[o] != null ? gramy(czesci[o]) : '—'}`).join(' · ');
+    const rozpis = ktore.map((o) => `${esc(imie(o))}: <b>${czesci[o] ? gramy(czesci[o]) : '—'}</b>`).join(' · ');
     return `<li><span>${esc(s.nazwa)}${linkBazowy(s)}</span><span class="ile">${sum ? gramy(sum) : 'do smaku'}</span>
-      <span class="osoby-g">${rozpis}</span></li>`;
+      ${sum ? `<span class="osoby-g">${rozpis}</span>` : ''}</li>`;
   }).join('');
 }

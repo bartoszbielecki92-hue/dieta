@@ -2,7 +2,7 @@
 // - pliki aplikacji: najpierw sieć (żeby widzieć nowe wersje), a bez sieci – kopia z telefonu
 // - zdjęcia: najpierw kopia z telefonu, a jeśli jej nie ma – sieć (i zapis kopii)
 // - dane (data/*): zawsze z sieci; offline aplikacja bierze je z IndexedDB (db.js)
-const WERSJA = 'v14';
+const WERSJA = 'v15';
 const POWLOKA = `powloka-${WERSJA}`;
 const ZDJECIA = 'zdjecia';
 const PLIKI = ['./', 'index.html', 'app.js', 'db.js', 'stan.js', 'ui.js', 'narzedzia.js', 'offline.js',

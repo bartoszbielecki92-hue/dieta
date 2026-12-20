@@ -142,10 +142,8 @@ export function widokListyZakupow(id) {
       const d = l.dania.find((x) => x.id === ut.dataset.usunTak);
       d.usuniety = true;
       await zapiszListe(l);
-      const zPlanu = ut.dataset.tez === 'plan';
-      const w = S.wpisy.get(d.id);
-      if (zPlanu && w && !w.usuniety) { w.usuniety = true; await zapiszWpis(w); }
-      komunikat(`Usunięto ${zPlanu ? 'z listy i z planu' : 'z listy'}: ${przepis(d.przepisId)?.nazwa || 'danie'}`);
+      // tylko lista – plan zostaje bez zmian (np. danie już ugotowane, więc nie trzeba go kupować)
+      komunikat(`Usunięto z listy: ${przepis(d.przepisId)?.nazwa || 'danie'}`);
       rysujTresc(l, 'przepis');
       return;
     }
@@ -336,12 +334,11 @@ function widokPrzepisow(l) {
             </div>
             <div class="pod-daniem">
               ${skladnikiDania(w)}
-              <button type="button" class="maly-btn" data-usun-danie="${w.id}">Usuń</button>
+              <button type="button" class="maly-btn" data-usun-danie="${w.id}">Usuń z listy</button>
             </div>
             <div class="potwierdz-danie" id="potw-${w.id}" hidden>
-              <span>Usunąć „${esc(p?.nazwa || '?')}” (${esc(imie(w.osoba))}, ${esc(nazwaDnia(w.data, { zDniem: false }))})?</span>
-              <button type="button" class="btn maly" data-usun-tak="${w.id}">Tylko z listy</button>
-              <button type="button" class="btn maly" data-usun-tak="${w.id}" data-tez="plan">Z listy i z planu</button>
+              <span>Usunąć „${esc(p?.nazwa || '?')}” z tej listy zakupów (${esc(imie(w.osoba))}, ${esc(nazwaDnia(w.data, { zDniem: false }))})? Plan się nie zmieni.</span>
+              <button type="button" class="btn maly" data-usun-tak="${w.id}">Usuń z listy</button>
               <button type="button" class="btn drugi maly" data-usun-nie="${w.id}">Anuluj</button>
             </div></li>`;
         }).join('')}</ul>`;

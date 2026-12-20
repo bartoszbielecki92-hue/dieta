@@ -2,14 +2,14 @@
 import { $, $$, esc, liczba, gramy, dzisISO, dodajDni, nazwaDnia, zakresDat, uuid, odmiana } from '../narzedzia.js';
 import {
   S, osoby, imie, ja, ustaw, przepis, nazwaSlotu, zapiszWpis, zapiszListe, daniaListy, skladnikiListy,
-  kolejnoscKategorii, nazwaKategorii, kategoriaProduktu, BEZ_KATEGORII, makroWpisu, wariantWpisu,
+  kolejnoscKategorii, nazwaKategorii, kategoriaProduktu, BEZ_KATEGORII, makroWpisu, wariantWpisu, migawkaDan,
 } from '../stan.js';
 import { ustawTytul, komunikat, wroc } from '../ui.js';
 import { makroTekst } from './dzien.js';
-import { miaraTekst } from './przepisy.js';
+import { miaraTekst, miaraZIlosci } from './przepisy.js';
 
 const STANY = { mam: 'mam w domu', koszyk: 'w koszyku' };
-const L = { widok: {}, otwarte: new Set() };   // widok: id listy -> 'skladnik' | 'przepis'; otwarte: rozwinięte składniki dań
+const L = { widok: {}, otwarte: new Set(), otwartePoz: new Set() };   // widok: id listy -> 'skladnik' | 'przepis'; otwarte: rozwinięte składniki dań; otwartePoz: rozwinięte pozycje
 
 // ---------------------------------------------------------------- lista list
 export function widokZakupow() {
@@ -19,10 +19,13 @@ export function widokZakupow() {
   const archiwum = listy.filter((l) => l.zarchiwizowana);
   const od = dzisISO(), doo = dodajDni(od, 2);
   const wiersz = (l) => {
-    const sk = skladnikiListy(l);
-    const zostalo = sk.filter((x) => !l.stany?.[x.klucz]).length + (l.reczne || []).filter((r) => !r.stan && !r.usuniety).length;
-    return `<li><a class="wiersz-listy" href="#/lista/${l.id}">
-      <b>${esc(l.nazwa)}</b><span class="uwaga">${esc(zakresDat(l.od, l.do))} · do kupienia: ${zostalo}</span></a></li>`;
+    const zostalo = [...pozycje(l).values()].flat().filter((x) => !x.stan).length;
+    return `<li class="lista-wiersz"><div class="wiersz-z-usun"><a class="wiersz-listy" href="#/lista/${l.id}">
+      <b>${esc(l.nazwa)}</b><span class="uwaga">${esc(zakresDat(l.od, l.do))} · do kupienia: ${zostalo}</span></a>
+      <button type="button" class="maly-btn" data-usun-liste="${l.id}" aria-label="Usuń listę ${esc(l.nazwa)}">Usuń</button></div>
+      <div class="potwierdz-danie" id="potw-l-${l.id}" hidden><span>Usunąć listę „${esc(l.nazwa)}”? Plan posiłków się nie zmieni.</span>
+        <button type="button" class="btn maly" data-usun-liste-tak="${l.id}">Usuń</button>
+        <button type="button" class="btn drugi maly" data-usun-liste-nie="${l.id}">Anuluj</button></div></li>`;
   };
   $('#widok').innerHTML = `
     <section class="karta"><h3>Nowa lista</h3>
@@ -40,10 +43,28 @@ export function widokZakupow() {
     e.preventDefault();
     let a = e.target.elements.od.value, b = e.target.elements.do.value;
     if (b < a) [a, b] = [b, a];
-    const l = await zapiszListe({ nazwa: zakresDat(a, b), od: a, do: b, stany: {}, reczne: [], zarchiwizowana: false, usuniety: false,
-      utworzono: new Date().toISOString() });
+    // ta sama nazwa co istniejąca lista → dopisujemy numer, żeby dało się je odróżnić
+    const nazwy = new Set(listy.map((x) => x.nazwa));
+    let nazwa = zakresDat(a, b);
+    for (let i = 2; nazwy.has(nazwa); i++) nazwa = `${zakresDat(a, b)} (${i})`;
+    const l = await zapiszListe({ nazwa, od: a, do: b, dania: migawkaDan(a, b), stany: {}, mamIle: {}, reczne: [], zarchiwizowana: false,
+      usuniety: false, utworzono: new Date().toISOString() });
     location.hash = `#/lista/${l.id}`;
   });
+  $('#widok').onclick = async (e) => {
+    const u = e.target.closest('[data-usun-liste]');
+    if (u) { e.preventDefault(); const p = $(`#potw-l-${CSS.escape(u.dataset.usunListe)}`); p.hidden = !p.hidden; return; }
+    const n = e.target.closest('[data-usun-liste-nie]');
+    if (n) { $(`#potw-l-${CSS.escape(n.dataset.usunListeNie)}`).hidden = true; return; }
+    const tak = e.target.closest('[data-usun-liste-tak]');
+    if (tak) {
+      const l = S.listy.get(tak.dataset.usunListeTak);
+      l.usuniety = true;
+      await zapiszListe(l);
+      komunikat(`Usunięto listę: ${l.nazwa}`);
+      widokZakupow();
+    }
+  };
 }
 
 // ---------------------------------------------------------------- jedna lista
@@ -51,6 +72,7 @@ export function widokListyZakupow(id) {
   const l = S.listy.get(id);
   if (!l || l.usuniety) { ustawTytul('Lista'); $('#widok').innerHTML = '<p class="pusto">Nie znalazłem tej listy.</p>'; return; }
   ustawTytul(l.nazwa);
+  if (!l.dania) { l.dania = migawkaDan(l.od, l.do); zapiszListe(l); }     // stara lista – od teraz własna kopia planu
   const tryb = L.widok[id] || 'skladnik';
   $('#widok').innerHTML = `
     <div class="naglowek-listy">
@@ -63,8 +85,14 @@ export function widokListyZakupow(id) {
     </div>
     <div id="tresc"></div>
     <div class="przyciski dol-listy">
+      <button type="button" class="btn drugi maly" data-akcja-listy="z-planu">Wczytaj plan od nowa</button>
       <button type="button" class="btn drugi maly" data-akcja-listy="archiwizuj">${l.zarchiwizowana ? 'Przywróć z archiwum' : 'Archiwizuj'}</button>
       <button type="button" class="btn drugi maly" data-akcja-listy="usun">Usuń listę</button>
+    </div>
+    <div id="potwierdz-plan" class="karta" hidden>
+      <p>Zastąpić dania na tej liście aktualnym planem z dni ${esc(zakresDat(l.od, l.do))}? Odhaczenia zostaną.</p>
+      <div class="przyciski"><button type="button" class="btn" data-akcja-listy="z-planu-tak">Wczytaj</button>
+        <button type="button" class="btn drugi" data-akcja-listy="z-planu-nie">Anuluj</button></div>
     </div>
     <div id="potwierdz-usun" class="karta" hidden>
       <p>Usunąć listę „${esc(l.nazwa)}”? Plan posiłków się nie zmieni.</p>
@@ -96,9 +124,12 @@ export function widokListyZakupow(id) {
     }
     const mn = t.closest('[data-mnoznik]');
     if (mn) {
-      const w = S.wpisy.get(mn.dataset.wpis);
-      w.porcje = Math.min(20, Math.max(0.5, (w.porcje || 1) + Number(mn.dataset.mnoznik)));
-      await zapiszWpis(w);
+      const d = l.dania.find((x) => x.id === mn.dataset.wpis);
+      d.porcje = Math.min(20, Math.max(0.5, (d.porcje || 1) + Number(mn.dataset.mnoznik)));
+      await zapiszListe(l);
+      // to samo danie w planie też dostaje nową liczbę porcji (żeby przepis pokazał właściwe ilości)
+      const w = S.wpisy.get(d.id);
+      if (w && !w.usuniety && String(w.przepisId) === String(d.przepisId)) { w.porcje = d.porcje; await zapiszWpis(w); }
       rysujTresc(l, 'przepis');
       return;
     }
@@ -108,11 +139,26 @@ export function widokListyZakupow(id) {
     if (un) { $(`#potw-${CSS.escape(un.dataset.usunNie)}`).hidden = true; return; }
     const ut = t.closest('[data-usun-tak]');
     if (ut) {
-      const w = S.wpisy.get(ut.dataset.usunTak);
-      w.usuniety = true;
-      await zapiszWpis(w);
-      komunikat(`Usunięto z planu: ${przepis(w.przepisId)?.nazwa || 'danie'}`);
+      const d = l.dania.find((x) => x.id === ut.dataset.usunTak);
+      d.usuniety = true;
+      await zapiszListe(l);
+      const zPlanu = ut.dataset.tez === 'plan';
+      const w = S.wpisy.get(d.id);
+      if (zPlanu && w && !w.usuniety) { w.usuniety = true; await zapiszWpis(w); }
+      komunikat(`Usunięto ${zPlanu ? 'z listy i z planu' : 'z listy'}: ${przepis(d.przepisId)?.nazwa || 'danie'}`);
       rysujTresc(l, 'przepis');
+      return;
+    }
+    const mamBtn = t.closest('[data-mam-krok]');
+    if (mamBtn) {
+      const x = [...pozycje(l).values()].flat().find((y) => y.klucz === mamBtn.dataset.klucz);
+      const krok = Number(mamBtn.dataset.mamKrok);
+      l.mamIle ||= {};
+      const nowe = Math.max(0, Math.min(x.gramy, (l.mamIle[x.klucz] || 0) + krok));
+      if (nowe) l.mamIle[x.klucz] = Math.round(nowe * 10) / 10; else delete l.mamIle[x.klucz];
+      L.otwartePoz.add(x.klucz);
+      await zapiszListe(l);
+      rysujTresc(l, 'skladnik');
       return;
     }
     const usunR = t.closest('[data-usun-reczna]');
@@ -127,6 +173,9 @@ export function widokListyZakupow(id) {
       case 'archiwizuj': l.zarchiwizowana = !l.zarchiwizowana; await zapiszListe(l); komunikat(l.zarchiwizowana ? 'Przeniesiono do archiwum' : 'Przywrócono'); return widokListyZakupow(id);
       case 'usun': $('#potwierdz-usun').hidden = false; $('#potwierdz-usun').scrollIntoView({ behavior: 'smooth' }); return;
       case 'usun-nie': $('#potwierdz-usun').hidden = true; return;
+      case 'z-planu': $('#potwierdz-plan').hidden = false; $('#potwierdz-plan').scrollIntoView({ behavior: 'smooth' }); return;
+      case 'z-planu-nie': $('#potwierdz-plan').hidden = true; return;
+      case 'z-planu-tak': l.dania = migawkaDan(l.od, l.do); await zapiszListe(l); komunikat('Wczytano aktualny plan'); return widokListyZakupow(id);
       case 'usun-tak': l.usuniety = true; await zapiszListe(l); komunikat('Usunięto listę'); location.hash = '#/zakupy'; return;
       default:
     }
@@ -149,6 +198,9 @@ function rysujTresc(l, tryb) {
   $$('#tresc details[data-wpis]').forEach((d) => d.addEventListener('toggle', () => {
     if (d.open) L.otwarte.add(d.dataset.wpis); else L.otwarte.delete(d.dataset.wpis);
   }));
+  $$('#tresc details[data-poz]').forEach((d) => d.addEventListener('toggle', () => {
+    if (d.open) L.otwartePoz.add(d.dataset.poz); else L.otwartePoz.delete(d.dataset.poz);
+  }));
   if (tryb !== 'przepis') {
     $('#dopisz').addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -166,7 +218,13 @@ function rysujTresc(l, tryb) {
 
 /** Pozycje do wyświetlenia (składniki + ręczne), pogrupowane w kolejności sklepu. */
 function pozycje(l) {
-  const sk = skladnikiListy(l).map((x) => ({ ...x, stan: l.stany?.[x.klucz] || null, reczna: false }));
+  const sk = skladnikiListy(l).map((x) => {
+    const mam = Math.min(l.mamIle?.[x.klucz] || 0, x.gramy);
+    const reszta = x.gramy - mam;
+    // jeśli w domu jest już wszystko – pozycja liczy się jak „mam w domu”
+    const stan = l.stany?.[x.klucz] || (mam && reszta <= 0.05 ? 'mam' : null);
+    return { ...x, mam, reszta, stan, reczna: false };
+  });
   const r = (l.reczne || []).filter((x) => !x.usuniety).map((x) => ({ klucz: x.id, nazwa: x.nazwa, gramy: null, kategoria: x.kategoria ?? BEZ_KATEGORII, stan: x.stan, reczna: true }));
   const grupy = new Map([...kolejnoscKategorii(), BEZ_KATEGORII].map((k) => [k, []]));
   for (const x of [...sk, ...r]) (grupy.get(x.kategoria) || grupy.get(BEZ_KATEGORII)).push(x);
@@ -174,12 +232,42 @@ function pozycje(l) {
   return grupy;
 }
 
+const MIARY_SZTUK = [1, 9, 5, 11, 14, 17];        // sztuka, kromka, plaster, opakowanie, ząbek, kostka
+const miaraSztuk = (x) => (x.produktId != null ? S.produkty.get(x.produktId)?.miary?.find((m) => MIARY_SZTUK.includes(m.miaraId) && m.gramy > 0) : null);
+
+/** „340 g / 2 sztuki” – gramy i (jeśli produkt ma sztuki) liczba sztuk, w górę do połówki. */
+function iloscTekst(x, g = x.gramy) {
+  if (g == null) return '';
+  if (!g) return 'do smaku';
+  const miara = miaraSztuk(x);
+  const ile = miara ? g / miara.gramy : 0;
+  return `${gramy(g)}${miara && ile >= 0.4 ? ` / ${miaraZIlosci(miara.nazwa, Math.ceil(ile * 2) / 2)}` : ''}`;
+}
 function ilosc(x) {
-  if (x.gramy == null) return '';
-  if (!x.gramy) return 'do smaku';
-  const miara = x.produktId != null ? S.produkty.get(x.produktId)?.miary?.find((m) => [1, 9, 5, 11, 14, 17].includes(m.miaraId)) : null;
-  const ile = miara ? x.gramy / miara.gramy : 0;
-  return `${gramy(x.gramy)}${miara && ile >= 0.5 ? ` <span class="uwaga">(≈ ${liczba(Math.round(ile * 2) / 2)} × ${esc(miara.nazwa)})</span>` : ''}`;
+  if (x.reczna) return '';
+  if (x.mam && x.reszta > 0.05) return `${esc(iloscTekst(x, x.reszta))}<span class="uwaga mam-info">z ${esc(iloscTekst(x))} – resztę masz</span>`;
+  return esc(iloscTekst(x));
+}
+
+/** Rozwinięcie pozycji: do jakich dań idzie + „mam część w domu”. */
+function szczegolyPozycji(x) {
+  const zrodla = x.zrodla.map((z) => {
+    const p = przepis(z.przepisId);
+    return `<li><a href="#/przepis/${encodeURIComponent(z.przepisId)}/${encodeURIComponent(z.wpisId)}">${esc(p?.nazwa || '?')}</a>
+      <span class="uwaga">${esc(imie(z.osoba))}, ${esc(nazwaDnia(z.data, { zDniem: false }))}, ${esc(nazwaSlotu(z.osoba, z.slot))} · ${esc(iloscTekst(x, z.gramy))}</span></li>`;
+  }).join('');
+  let mam = '';
+  if (x.gramy > 0) {
+    const miara = miaraSztuk(x);
+    const krok = miara && x.gramy / miara.gramy >= 0.9 ? miara.gramy : x.gramy >= 200 ? 50 : x.gramy >= 50 ? 10 : 5;
+    const opis = x.mam ? iloscTekst(x, x.mam) : 'nic';
+    mam = `<div class="mam-czesc"><span>Mam w domu: <b>${esc(opis)}</b></span>
+      <span class="mnoznik">
+        <button type="button" data-mam-krok="${-krok}" data-klucz="${esc(x.klucz)}" aria-label="Mniej">−</button>
+        <button type="button" data-mam-krok="${krok}" data-klucz="${esc(x.klucz)}" aria-label="Więcej (${esc(miara && krok === miara.gramy ? `1 ${miara.nazwa}` : `${krok} g`)})">+</button>
+      </span></div>`;
+  }
+  return `<ul class="zrodla">${zrodla}</ul>${mam}`;
 }
 
 function widokSkladnikow(l) {
@@ -198,7 +286,10 @@ function widokSkladnikow(l) {
         <h3>${esc(nazwaKategorii(k))}</h3>
         <ul class="pozycje">${g.map((x) => `
           <li class="pozycja${x.stan ? ` ${x.stan}` : ''}">
-            <div class="opis"><span class="nazwa">${esc(x.nazwa)}</span><span class="ile">${ilosc(x)}</span></div>
+            ${x.reczna ? `<div class="opis"><span class="nazwa">${esc(x.nazwa)}</span></div>`
+              : `<details class="szczegoly-poz" data-poz="${esc(x.klucz)}"${L.otwartePoz.has(x.klucz) ? ' open' : ''}>
+                <summary class="opis"><span class="nazwa">${esc(x.nazwa)}</span><span class="ile">${ilosc(x)}</span></summary>
+                ${szczegolyPozycji(x)}</details>`}
             <div class="akcje">
               <button type="button" class="stan-btn zjedz" data-stan="koszyk" data-klucz="${esc(x.klucz)}" aria-pressed="${x.stan === 'koszyk'}">✓ W koszyku</button>
               <button type="button" class="stan-btn" data-stan="mam" data-klucz="${esc(x.klucz)}" aria-pressed="${x.stan === 'mam'}">Mam w domu</button>
@@ -213,7 +304,7 @@ function widokSkladnikow(l) {
 
 function formularzDopisz() {
   return `<section class="karta"><h3>Dopisz pozycję</h3>
-    <form id="dopisz" class="formularz siatka-2" autocomplete="off">
+    <form id="dopisz" class="formularz" autocomplete="off">
       <label>Nazwa<input name="nazwa" placeholder="np. płyn do naczyń" maxlength="60" required></label>
       <label>Kategoria<select name="kategoria">${kolejnoscKategorii().map((id) => `<option value="${id}">${esc(nazwaKategorii(id))}</option>`).join('')}</select></label>
       <button type="submit" class="btn">Dopisz</button>
@@ -224,7 +315,8 @@ function widokPrzepisow(l) {
   const dania = daniaListy(l);
   if (!dania.length) return '<p class="pusto">W tych dniach nie ma dań w planie.</p>';
   const dni = [...new Set(dania.map((w) => w.data))];
-  return `<p class="uwaga">Mnożnik to liczba porcji, które gotujesz (np. ×3 dla trzech osób). Zmienia ilości na liście i w przepisie, ale nie licznik kcal.</p>
+  return `<p class="uwaga">Mnożnik to liczba porcji, które gotujesz (np. ×3 dla trzech osób). Zmienia ilości na liście i w przepisie, ale nie licznik kcal.
+    Lista ma własną kopię planu – późniejsze zmiany w planie jej nie zmieniają (przycisk „Wczytaj plan od nowa” na dole).</p>
     ${dni.map((d) => `<section class="karta"><h3>${esc(nazwaDnia(d))}</h3>
       ${osoby().map((o) => {
         const lista = dania.filter((w) => w.data === d && w.osoba === o.id);
@@ -244,11 +336,12 @@ function widokPrzepisow(l) {
             </div>
             <div class="pod-daniem">
               ${skladnikiDania(w)}
-              <button type="button" class="maly-btn" data-usun-danie="${w.id}">Usuń z planu</button>
+              <button type="button" class="maly-btn" data-usun-danie="${w.id}">Usuń</button>
             </div>
             <div class="potwierdz-danie" id="potw-${w.id}" hidden>
-              <span>Usunąć „${esc(p?.nazwa || '?')}” z planu (${esc(imie(w.osoba))}, ${esc(nazwaDnia(w.data, { zDniem: false }))})?</span>
-              <button type="button" class="btn maly" data-usun-tak="${w.id}">Usuń</button>
+              <span>Usunąć „${esc(p?.nazwa || '?')}” (${esc(imie(w.osoba))}, ${esc(nazwaDnia(w.data, { zDniem: false }))})?</span>
+              <button type="button" class="btn maly" data-usun-tak="${w.id}">Tylko z listy</button>
+              <button type="button" class="btn maly" data-usun-tak="${w.id}" data-tez="plan">Z listy i z planu</button>
               <button type="button" class="btn drugi maly" data-usun-nie="${w.id}">Anuluj</button>
             </div></li>`;
         }).join('')}</ul>`;
@@ -280,7 +373,10 @@ function kopiujDoNotatek(l) {
   if (!grupy.length) { komunikat('Wszystko kupione – nie ma czego kopiować'); return; }
   // Bez nagłówków działów i bez punktorów: w Notatkach wystarczy „Zaznacz wszystko” + ikona listy kontrolnej,
   // żeby każda pozycja dostała kółko do odhaczania. Kolejność nadal według działów sklepu.
-  const linie = grupy.flatMap(([, g]) => g.map((x) => `${x.nazwa}${x.gramy ? ` – ${gramy(x.gramy)}` : ''}`));
+  const linie = grupy.flatMap(([, g]) => g.map((x) => {
+    const ile = x.reczna ? '' : iloscTekst(x, x.mam ? x.reszta : x.gramy);
+    return `${x.nazwa}${ile && ile !== 'do smaku' ? ` – ${ile}` : ''}`;
+  }));
   const tekst = linie.join('\n');
   const html = linie.map((t) => `<div>${esc(t)}</div>`).join('');
 

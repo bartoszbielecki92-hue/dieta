@@ -174,7 +174,8 @@ export function wierszPrzepisu(p, { trafienie = '', osoba: o = S.osoba, href, do
 // ------------------------------------------------------------------ przepis
 export function widokPrzepisu(id, wpisId) {
   const p = pobierzPrzepis(id);
-  const wpis = wpisId ? S.wpisy.get(wpisId) : null;
+  let wpis = wpisId ? S.wpisy.get(wpisId) : null;
+  if (wpis && (wpis.usuniety || String(wpis.przepisId) !== String(id))) wpis = null;   // danie w planie zmieniono w międzyczasie
   if (!p) {
     ustawTytul('Przepis');
     $('#widok').innerHTML = '<p class="pusto">Nie znalazłem tego przepisu.</p>';
@@ -326,7 +327,7 @@ export function miaraTekst(s, mnoznik = 1) {
   if (!nazwa) return '';
   return miaraZIlosci(nazwa, s.ilosc * mnoznik);
 }
-function miaraZIlosci(nazwa, x) {
+export function miaraZIlosci(nazwa, x) {
   let n = Math.round(x * 4) / 4;
   if (n === 0) n = 0.25;
   const cale = Math.floor(n), reszta = n - cale;

@@ -1,8 +1,8 @@
 // Wybór dania do planu (Zamień / Dodaj) oraz formularz posiłku spoza planu.
-import { $, $$, esc, liczba, norm } from '../narzedzia.js';
+import { $, $$, esc, liczba, norm, gramy, pogrubienia } from '../narzedzia.js';
 import { S, imie, nazwaSlotu, rodzajSlotu, przepis, makroWpisu, zapiszWpis, sredniaSlotu, szukajProduktow } from '../stan.js';
 import { ustawTytul, komunikat, wroc } from '../ui.js';
-import { RODZAJE, wierszPrzepisu, dopasowanie, slowaZapytania } from './przepisy.js';
+import { RODZAJE, wierszPrzepisu, dopasowanie, slowaZapytania, miaraTekst } from './przepisy.js';
 
 const NA_STRONE = 40;
 const SORT = {};                    // zapamiętane sortowanie (do zamknięcia aplikacji)
@@ -39,6 +39,7 @@ export function widokWyboru(czesci) {
         <option value="czas">najszybsze</option>
         <option value="nazwa">po nazwie</option>
       </select></label></div>
+    <p class="uwaga podpowiedz-podglad">Przytrzymaj palec na daniu, żeby zobaczyć podgląd przepisu.</p>
     <ul class="lista" id="lista"></ul>`;
 
   const rysuj = () => {
@@ -78,12 +79,73 @@ export function widokWyboru(czesci) {
     $$('[data-rodzaj]').forEach((x) => x.setAttribute('aria-pressed', x === c));
     rysuj();
   });
-  $('#lista').addEventListener('click', async (e) => {
+  const idZ = (a) => decodeURIComponent(a.getAttribute('href').split('/').pop());
+  const lista = $('#lista');
+  lista.addEventListener('click', async (e) => {
     if (e.target.id === 'wiecej') { stan.pokazane += NA_STRONE; rysuj(); return; }
     const a = e.target.closest('a.wiersz');
     if (!a) return;
     e.preventDefault();
-    const id = decodeURIComponent(a.getAttribute('href').split('/').pop());
+    if (dlugie.bylo) { dlugie.bylo = false; return; }     // to było przytrzymanie – podgląd już otwarty
+    await wybierz(idZ(a));
+  });
+
+  // długie przytrzymanie (telefon) albo prawy klik (komputer) = podgląd przepisu
+  const dlugie = { zegar: null, x: 0, y: 0, bylo: false };
+  const przerwij = () => { clearTimeout(dlugie.zegar); dlugie.zegar = null; };
+  lista.addEventListener('touchstart', (e) => {
+    dlugie.bylo = false;
+    const a = e.target.closest('a.wiersz');
+    if (!a || e.touches.length !== 1) return;
+    dlugie.x = e.touches[0].clientX; dlugie.y = e.touches[0].clientY;
+    przerwij();
+    dlugie.zegar = setTimeout(() => { dlugie.zegar = null; dlugie.bylo = true; navigator.vibrate?.(10); podglad(idZ(a)); }, 450);
+  }, { passive: true });
+  lista.addEventListener('touchmove', (e) => {
+    if (dlugie.zegar && Math.hypot(e.touches[0].clientX - dlugie.x, e.touches[0].clientY - dlugie.y) > 10) przerwij();
+  }, { passive: true });
+  lista.addEventListener('touchend', przerwij);
+  lista.addEventListener('touchcancel', przerwij);
+  lista.addEventListener('contextmenu', (e) => {
+    const a = e.target.closest('a.wiersz');
+    if (!a) return;
+    e.preventDefault();
+    if (!dlugie.bylo) podglad(idZ(a));
+  });
+
+  function podglad(id) {
+    const p = przepis(id);
+    const w = p?.warianty[o];
+    if (!w) return;
+    zamknijPodglad();
+    const m = 1 / w.porcje;                                   // podgląd na 1 porcję
+    const n = w.naPorcje;
+    const tlo = document.createElement('div');
+    tlo.className = 'arkusz-tlo';
+    tlo.id = 'podglad';
+    tlo.innerHTML = `<div class="arkusz" role="dialog" aria-modal="true" aria-label="Podgląd: ${esc(p.nazwa)}">
+      ${p.zdjecie ? `<img src="${esc(p.zdjecie)}" alt="">` : ''}
+      <h2>${esc(p.nazwa)}</h2>
+      <p class="uwaga">${esc(imie(o))}, 1 porcja: <b>${n.kcal} kcal</b> · B ${liczba(n.b, 0)} · T ${liczba(n.t, 0)} · W ${liczba(n.w, 0)}${p._czas ? ` · ${p._czas} min` : ''}</p>
+      <ul class="skladniki">${w.skladniki.map((s) => {
+        if (s.grupa) return `<li class="grupa">${esc(s.grupa)}</li>`;
+        const mt = miaraTekst(s, m);
+        return `<li><span>${esc(s.nazwa)}</span><span class="ile">${mt ? `<span class="domowa">${esc(mt)}</span>` : ''}${s.gramy ? gramy(s.gramy * m) : 'do smaku'}</span></li>`;
+      }).join('')}</ul>
+      ${p.kroki?.length ? `<details class="rozwin"><summary>Przygotowanie</summary><ol class="kroki">${p.kroki.map((k) => `<li>${pogrubienia(k)}</li>`).join('')}</ol></details>` : ''}
+      <div class="przyciski">
+        <button type="button" class="btn" data-podglad="wybierz">Wybierz to danie</button>
+        <button type="button" class="btn drugi" data-podglad="zamknij">Zamknij</button>
+      </div></div>`;
+    document.body.append(tlo);
+    tlo.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-podglad]');
+      if (e.target === tlo || b?.dataset.podglad === 'zamknij') { zamknijPodglad(); return; }
+      if (b?.dataset.podglad === 'wybierz') { zamknijPodglad(); wybierz(id); }
+    });
+  }
+
+  async function wybierz(id) {
     if (wpis) {
       Object.assign(wpis, { przepisId: Number(id) || id, stan: null });
       delete wpis.wariant;                              // nowy przepis = wersja osoby z RESPO
@@ -93,8 +155,11 @@ export function widokWyboru(czesci) {
     }
     komunikat(`Zapisano: ${przepis(id)?.nazwa}`);
     wroc();
-  });
+  }
 }
+
+function zamknijPodglad() { document.getElementById('podglad')?.remove(); }
+window.addEventListener('hashchange', zamknijPodglad);
 
 // ---------------------------------------------------------------- posiłek spoza planu (SPEC 5)
 export function widokSpoza(data, o) {

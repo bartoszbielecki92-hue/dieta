@@ -275,11 +275,21 @@ export async function zapiszListe(l) {
   return l;
 }
 
-/** Wpisy planu (dania) z zakresu dat listy – bez pominiętych. */
-export function daniaListy(l) {
+/** Zdjęcie planu z danych dni w chwili tworzenia listy. Lista trzyma własną kopię dań,
+ *  więc późniejsze zmiany w planie jej nie zmieniają (dwie listy na te same dni mogą się różnić). */
+export function migawkaDan(od, doo) {
   return [...S.wpisy.values()]
-    .filter((w) => !w.usuniety && w.typ === 'przepis' && w.data >= l.od && w.data <= l.do && w.stan !== 'pominiety' && przepis(w.przepisId))
-    .sort((a, b) => a.data.localeCompare(b.data) || a.osoba.localeCompare(b.osoba) || (a.slot || 0) - (b.slot || 0));
+    .filter((w) => !w.usuniety && w.typ === 'przepis' && w.data >= od && w.data <= doo && w.stan !== 'pominiety' && przepis(w.przepisId))
+    .sort((a, b) => a.data.localeCompare(b.data) || a.osoba.localeCompare(b.osoba) || (a.slot || 0) - (b.slot || 0))
+    .map((w) => ({ id: w.id, data: w.data, osoba: w.osoba, slot: w.slot, przepisId: w.przepisId, porcje: w.porcje || 1,
+      ...(w.wariant ? { wariant: w.wariant } : {}) }));
+}
+
+/** Dania listy (z jej kopii planu; stare listy bez kopii – z bieżącego planu). */
+export function daniaListy(l) {
+  return (l.dania ?? migawkaDan(l.od, l.do))
+    .filter((d) => !d.usuniety && przepis(d.przepisId))
+    .map((d) => ({ ...d, typ: 'przepis' }));
 }
 
 /** Składniki zsumowane z mnożnikami: [{klucz, produktId, nazwa, gramy, kategoria, zrodla: [...] }] */
@@ -298,7 +308,7 @@ export function skladnikiListy(l) {
       }
       const x = mapa.get(klucz);
       x.gramy += (s.gramy || 0) * m;
-      x.zrodla.push({ wpisId: w.id, gramy: (s.gramy || 0) * m });
+      x.zrodla.push({ wpisId: w.id, przepisId: w.przepisId, osoba: w.osoba, data: w.data, slot: w.slot, gramy: (s.gramy || 0) * m });
     }
   }
   return [...mapa.values()];

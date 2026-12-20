@@ -22,7 +22,8 @@ async function start() {
   try {
     przygotuj(await wczytajWszystko((t) => { widok.innerHTML = `<p class="ladowanie">${esc(t)}</p>`; }));
   } catch (e) {
-    widok.innerHTML = `<div class="blad">${esc(e.message)}</div>`;
+    widok.innerHTML = `<div class="blad">Nie udało się wczytać danych: ${esc(e.message)}</div>
+      <p style="text-align:center;margin-top:16px"><button type="button" class="btn" onclick="location.reload()">Spróbuj ponownie</button></p>`;
     console.error(e);
     return;
   }

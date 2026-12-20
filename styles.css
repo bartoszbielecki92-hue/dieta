@@ -147,6 +147,8 @@ main { max-width: 760px; margin: 0 auto; padding: 12px 16px 24px; outline: none;
 .skladniki .miara, .skladniki .zam { grid-column: 1 / -1; font-size: 13px; color: var(--tekst-2); }
 .skladniki .miara { grid-column: 2; text-align: right; margin-top: -2px; }
 .skladniki .grupa { font-weight: 700; padding-top: 14px; display: block; border-top: 0; }
+.skladniki .ile:has(.domowa) { font-weight: 400; color: var(--tekst-2); font-size: 14px; }
+.skladniki .domowa { display: block; font-weight: 600; color: var(--tekst); font-size: 16px; }
 .skladniki .osoby-g { grid-column: 1 / -1; font-size: 13px; color: var(--tekst-2); }
 .zam summary { cursor: pointer; color: var(--akcent); list-style: none; }
 .zam summary::-webkit-details-marker { display: none; }

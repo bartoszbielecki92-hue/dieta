@@ -306,10 +306,35 @@ function porcjeHtml(warianty, tryb, ktore, por, zPlanu) {
     (zPlanu ? '<p class="uwaga">Zmiana porcji zapisuje się w planie danej osoby.</p>' : '');
 }
 
+// miary domowe po polsku: [1, 2–4, 5+, ułamek] – np. 1 łyżka, 2 łyżki, 5 łyżek, ½ łyżki
+const ODMIANA_MIAR = {
+  sztuka: ['sztuka', 'sztuki', 'sztuk', 'sztuki'], 'łyżeczka': ['łyżeczka', 'łyżeczki', 'łyżeczek', 'łyżeczki'],
+  'łyżka': ['łyżka', 'łyżki', 'łyżek', 'łyżki'], porcja: ['porcja', 'porcje', 'porcji', 'porcji'],
+  plaster: ['plaster', 'plastry', 'plastrów', 'plastra'], listek: ['listek', 'listki', 'listków', 'listka'],
+  szklanka: ['szklanka', 'szklanki', 'szklanek', 'szklanki'], 'garść': ['garść', 'garście', 'garści', 'garści'],
+  kromka: ['kromka', 'kromki', 'kromek', 'kromki'], 'filiżanka': ['filiżanka', 'filiżanki', 'filiżanek', 'filiżanki'],
+  opakowanie: ['opakowanie', 'opakowania', 'opakowań', 'opakowania'], kieliszek: ['kieliszek', 'kieliszki', 'kieliszków', 'kieliszka'],
+  szczypta: ['szczypta', 'szczypty', 'szczypt', 'szczypty'], 'ząbek': ['ząbek', 'ząbki', 'ząbków', 'ząbka'],
+  'łodyga': ['łodyga', 'łodygi', 'łodyg', 'łodygi'], kostka: ['kostka', 'kostki', 'kostek', 'kostki'],
+};
+const ULAMKI = { 0.25: '¼', 0.5: '½', 0.75: '¾' };
+
+/** Ilość w mierze domowej, np. „1½ łyżki”. Liczy z s.ilosc (na cały przepis) × mnożnik. */
 export function miaraTekst(s, mnoznik = 1) {
   if (!s.miaraId || !s.ilosc) return '';
-  const n = S.baza.miary[s.miaraId];
-  return n ? `${liczba(s.ilosc * mnoznik)} × ${n}` : '';
+  const nazwa = S.baza.miary[s.miaraId];
+  if (!nazwa) return '';
+  return miaraZIlosci(nazwa, s.ilosc * mnoznik);
+}
+function miaraZIlosci(nazwa, x) {
+  let n = Math.round(x * 4) / 4;
+  if (n === 0) n = 0.25;
+  const cale = Math.floor(n), reszta = n - cale;
+  const liczbaTxt = reszta ? `${cale || ''}${ULAMKI[reszta]}` : String(cale);
+  const f = ODMIANA_MIAR[nazwa];
+  if (!f) return `${liczbaTxt} × ${nazwa}`;
+  const forma = reszta ? f[3] : cale === 1 ? f[0] : odmiana(cale, f[0], f[1], f[2]);
+  return `${liczbaTxt} ${forma}`;
 }
 
 function zamiennikiHtml(zam, m) {
@@ -333,8 +358,8 @@ function skladnikiHtml(warianty, tryb, ktore, por) {
       const naPorcje = s.gramy / w.porcje;
       const rozpis = n !== 1 && s.gramy ? ` <span class="miara">(${liczba(n)} × ${gramy(naPorcje)})</span>` : '';
       const miara = miaraTekst(s, m);
-      return `<li><span>${esc(s.nazwa)}${linkBazowy(s)}</span><span class="ile">${s.gramy ? gramy(s.gramy * m) : 'do smaku'}</span>
-        ${miara ? `<span class="miara">${esc(miara)}</span>` : ''}${rozpis}
+      return `<li><span>${esc(s.nazwa)}${linkBazowy(s)}</span><span class="ile">${miara ? `<span class="domowa">${esc(miara)}</span>` : ''}${s.gramy ? gramy(s.gramy * m) : 'do smaku'}</span>
+        ${rozpis}
         ${zamiennikiHtml(s.zamienniki, m)}</li>`;
     }).join('');
   }
@@ -344,15 +369,25 @@ function skladnikiHtml(warianty, tryb, ktore, por) {
     const m = por.razem[o] / w.porcje;
     for (const s of w.skladniki) {
       const klucz = s.grupa ? `g:${s.grupa}` : s.produktId ?? `n:${s.nazwa}`;
-      if (!wiersze.has(klucz)) wiersze.set(klucz, { s, czesci: {} });
-      if (!s.grupa) wiersze.get(klucz).czesci[o] = s.gramy * m;
+      if (!wiersze.has(klucz)) wiersze.set(klucz, { s, czesci: {}, miary: {} });
+      if (!s.grupa) {
+        wiersze.get(klucz).czesci[o] = s.gramy * m;
+        if (s.miaraId && s.ilosc) wiersze.get(klucz).miary[o] = { miaraId: s.miaraId, ilosc: s.ilosc * m };
+      }
     }
   }
-  return [...wiersze.values()].map(({ s, czesci }) => {
+  return [...wiersze.values()].map(({ s, czesci, miary }) => {
     if (s.grupa) return `<li class="grupa">${esc(s.grupa)}</li>`;
     const sum = Object.values(czesci).reduce((a, b) => a + b, 0);
-    const rozpis = ktore.map((o) => `${esc(imie(o))}: <b>${czesci[o] ? gramy(czesci[o]) : '—'}</b>`).join(' · ');
-    return `<li><span>${esc(s.nazwa)}${linkBazowy(s)}</span><span class="ile">${sum ? gramy(sum) : 'do smaku'}</span>
+    // suma w mierze domowej tylko wtedy, gdy każdy, kto ma składnik, ma go w tej samej mierze
+    const mm = Object.values(miary);
+    const wspolnaMiara = mm.length === Object.keys(czesci).length && mm.every((x) => x.miaraId === mm[0].miaraId)
+      ? miaraTekst({ miaraId: mm[0].miaraId, ilosc: mm.reduce((a, x) => a + x.ilosc, 0) }) : '';
+    const rozpis = ktore.map((o) => {
+      const dm = miary[o] ? miaraTekst(miary[o]) : '';
+      return `${esc(imie(o))}: <b>${czesci[o] ? gramy(czesci[o]) : '—'}</b>${czesci[o] && dm ? ` (${esc(dm)})` : ''}`;
+    }).join(' · ');
+    return `<li><span>${esc(s.nazwa)}${linkBazowy(s)}</span><span class="ile">${wspolnaMiara ? `<span class="domowa">${esc(wspolnaMiara)}</span>` : ''}${sum ? gramy(sum) : 'do smaku'}</span>
       ${sum ? `<span class="osoby-g">${rozpis}</span>` : ''}</li>`;
   }).join('');
 }
